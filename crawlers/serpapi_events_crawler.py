@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import csv
 import os
+import re
 from pathlib import Path
 from typing import Any
 
@@ -174,6 +175,7 @@ def _search_google_search(
     for item in payload.get("organic_results", [])[:max_results]:
         title = item.get("title", "Google search result")
         snippet = item.get("snippet", "")
+        date_text = _extract_date_from_text(f"{title} {snippet}")
         source = item.get("source", "Google Search")
         link = item.get("link", "")
 
@@ -184,7 +186,7 @@ def _search_google_search(
                     "url": link,
                     "platform": "Google Search",
                     "status": "Unknown",
-                    "date": "",
+                    "date": date_text,
                     "time": "",
                     "location": "Search result",
                     "online_offline_hybrid": "Unknown",
@@ -203,6 +205,23 @@ def _search_google_search(
             )
         )
     return events
+
+
+def _extract_date_from_text(text: str) -> str:
+    patterns = [
+        r"\d{4}-\d{2}-\d{2}",
+        r"(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?\s+\d{1,2}\s*[-\u2013]\s*\d{1,2},?\s+20\d{2}",
+        r"(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?\s+\d{1,2},?\s+20\d{2}",
+        r"\d{1,2}\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?\s+20\d{2}",
+        r"(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?\s+\d{1,2}\s*[-\u2013]\s*\d{1,2}",
+        r"(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?\s+\d{1,2}",
+        r"\d{1,2}\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?",
+    ]
+    for pattern in patterns:
+        match = re.search(pattern, text, flags=re.IGNORECASE)
+        if match:
+            return match.group(0)
+    return ""
 
 
 def _mode_from_location(location: str) -> str:

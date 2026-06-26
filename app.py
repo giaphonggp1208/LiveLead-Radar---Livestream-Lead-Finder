@@ -4,13 +4,19 @@ from pathlib import Path
 from typing import Any
 
 import pandas as pd
+import requests
 import streamlit as st
 from dotenv import load_dotenv
 
-from core.classifier import EVENT_FIELDS, classify_event
+from core.classifier import EVENT_FIELDS, classify_event, is_current_or_upcoming_event
 from core.exporter import export_events_to_excel
+from core.genai_analyzer import (
+    ask_gemini_about_results,
+    enhance_events_with_genai,
+    format_gemini_error,
+)
 from core.interaction_generator import add_interaction_suggestions
-from core.scorer import score_event
+from core.scorer import passes_high_audience_requirement, score_event
 from core.template_exporter import export_template_livestreams_to_excel
 from crawlers.manual_input import build_manual_event, build_manual_linkedin_event
 from crawlers.serpapi_events_crawler import search_serpapi_events
@@ -27,6 +33,7 @@ st.set_page_config(
 
 
 INDUSTRY_OPTIONS = [
+    "Any / No limit",
     "Charity",
     "Tokenization",
     "Fintech",
@@ -56,6 +63,10 @@ RESULT_COLUMNS = [
     "industry",
     "sub_industry",
     "target_audience",
+    "estimated_scale",
+    "audience_signal",
+    "current_viewers",
+    "view_count",
     "organizer",
     "speaker",
     "url",
@@ -70,6 +81,16 @@ COMMENT_COLUMNS = [
     "live_event_comment",
     "post_event_comment",
     "follow_up_dm",
+    "genai_used",
+    "genai_customer_presence",
+    "genai_sales_reasoning",
+    "genai_best_channels",
+    "genai_search_queries",
+    "genai_confidence_score",
+    "lead_generation_angle",
+    "status_interaction_strategy",
+    "multi_platform_interaction_plan",
+    "next_action",
 ]
 
 
@@ -110,6 +131,37 @@ def render_sidebar() -> dict[str, Any]:
             value=10,
             step=1,
         )
+        only_current_upcoming = st.checkbox(
+            "Only events today/live or upcoming",
+            value=True,
+            help="Hide past events and rows with unknown dates/status.",
+        )
+        require_high_audience = st.checkbox(
+            "Require high view/audience signal",
+            value=True,
+            help="Filter out low-view livestreams and weak audience-signal events.",
+        )
+        min_view_threshold = st.number_input(
+            "Minimum YouTube viewers/views",
+            min_value=0,
+            max_value=1_000_000,
+            value=500,
+            step=100,
+            disabled=not require_high_audience,
+        )
+        use_genai = st.checkbox(
+            "Use Gemini AI analysis",
+            value=True,
+            help="Ask Gemini to reason about customer presence and interaction strategy for top results.",
+        )
+        genai_max_results = st.number_input(
+            "Gemini-analyzed top results",
+            min_value=1,
+            max_value=5,
+            value=2,
+            step=1,
+            disabled=not use_genai,
+        )
 
         manual_values = render_manual_inputs(platform)
         st.divider()
@@ -122,6 +174,11 @@ def render_sidebar() -> dict[str, Any]:
         "region": region,
         "platform": platform,
         "number_of_results": int(number_of_results),
+        "only_current_upcoming": only_current_upcoming,
+        "require_high_audience": require_high_audience,
+        "min_view_threshold": int(min_view_threshold),
+        "use_genai": use_genai,
+        "genai_max_results": int(genai_max_results),
         "manual_values": manual_values,
         "search_clicked": search_clicked,
     }
@@ -171,20 +228,60 @@ def run_search(values: dict[str, Any]) -> None:
     region = values["region"].strip() or "Global"
     platform = values["platform"]
     max_results = values["number_of_results"]
+    needs_extra_candidates = values["only_current_upcoming"] or values["require_high_audience"]
+    fetch_limit = max_results * 5 if needs_extra_candidates else max_results
     warnings: list[str] = []
 
     if platform == "YouTube":
-        raw_events, warnings = search_youtube_events(keyword, region, max_results)
+        raw_events, warnings = search_youtube_events(
+            keyword,
+            region,
+            fetch_limit,
+            include_completed=not values["only_current_upcoming"],
+        )
     elif platform == "SerpAPI/Google Events":
-        raw_events, warnings = search_serpapi_events(keyword, region, max_results)
+        raw_events, warnings = search_serpapi_events(keyword, region, fetch_limit)
     elif platform == "Manual LinkedIn URL":
         raw_events = build_linkedin_manual_result(values, region)
     else:
         raw_events = build_manual_result(values, region)
 
-    processed = process_events(raw_events, selected_industry, region)
-    st.session_state["results"] = processed
+    processed, filtered_count, audience_filtered_count = process_events(
+        raw_events,
+        selected_industry,
+        region,
+        only_current_upcoming=values["only_current_upcoming"],
+        require_high_audience=values["require_high_audience"],
+        min_view_threshold=values["min_view_threshold"],
+    )
+    if filtered_count:
+        warnings.append(
+            f"Filtered out {filtered_count} past or unknown-date result(s). "
+            "Turn off the live/upcoming filter to review them."
+        )
+    if audience_filtered_count:
+        warnings.append(
+            f"Filtered out {audience_filtered_count} low-view or weak-audience result(s). "
+            "Lower the minimum view threshold or turn off the high-audience filter to review them."
+        )
+
+    if values["use_genai"] and processed:
+        with st.spinner("Asking Gemini to analyze lead quality and interaction strategy..."):
+            processed, genai_warnings = enhance_events_with_genai(
+                processed,
+                industry=selected_industry,
+                keyword=keyword,
+                region=region,
+                max_items=values["genai_max_results"],
+            )
+        warnings.extend(genai_warnings)
+
+    st.session_state["results"] = processed[:max_results]
     st.session_state["warnings"] = warnings
+    st.session_state["last_industry"] = selected_industry
+    st.session_state["last_keyword"] = keyword
+    st.session_state["last_region"] = region
+    st.session_state.pop("genai_advisor_answer", None)
     st.session_state.pop("export_path", None)
 
 
@@ -242,19 +339,37 @@ def process_events(
     raw_events: list[dict[str, Any]],
     selected_industry: str,
     region: str,
-) -> list[dict[str, Any]]:
+    only_current_upcoming: bool = True,
+    require_high_audience: bool = True,
+    min_view_threshold: int = 500,
+) -> tuple[list[dict[str, Any]], int, int]:
     processed = []
+    filtered_count = 0
+    audience_filtered_count = 0
     for raw_event in raw_events:
         event = classify_event(
             raw_event,
             preferred_industry=selected_industry,
             preferred_region=region,
         )
+        if only_current_upcoming and not is_current_or_upcoming_event(event):
+            filtered_count += 1
+            continue
         event = score_event(event, selected_industry=selected_industry, selected_region=region)
+        if require_high_audience:
+            passes_audience_filter, audience_reason = passes_high_audience_requirement(
+                event,
+                min_view_threshold=min_view_threshold,
+            )
+            event["audience_signal"] = event.get("audience_signal") or audience_reason
+            if not passes_audience_filter:
+                audience_filtered_count += 1
+                continue
         event = add_interaction_suggestions(event)
         processed.append({field: event.get(field, "") for field in EVENT_FIELDS})
 
-    return sorted(processed, key=lambda row: row.get("lead_score", 0), reverse=True)
+    sorted_events = sorted(processed, key=lambda row: row.get("lead_score", 0), reverse=True)
+    return sorted_events, filtered_count, audience_filtered_count
 
 
 def render_results() -> None:
@@ -291,6 +406,7 @@ def render_results() -> None:
     with full_data_tab:
         st.dataframe(dataframe, use_container_width=True, hide_index=True)
 
+    render_genai_advisor(results)
     render_export_controls(results)
 
 
@@ -327,9 +443,42 @@ def render_export_controls(results: list[dict[str, Any]]) -> None:
             )
 
 
+def render_genai_advisor(results: list[dict[str, Any]]) -> None:
+    with st.expander("Ask Gemini about livestream lead strategy"):
+        st.caption(
+            "Ask questions such as: Which livestreams attract headhunters? "
+            "How should I interact to generate leads?"
+        )
+        default_question = (
+            "Trong các livestream này, livestream nào vừa có nhiều view/audience "
+            "vừa có nhiều khách hàng tiềm năng trong lĩnh vực Headhunt? "
+            "Tôi nên tương tác như thế nào để bán hàng kiếm tiền nhưng không spam?"
+        )
+        question = st.text_area("Question for Gemini", value=default_question, height=110)
+        if st.button("Ask Gemini", use_container_width=False):
+            with st.spinner("Gemini is reasoning over the current results..."):
+                try:
+                    answer = ask_gemini_about_results(
+                        question,
+                        results,
+                        industry=st.session_state.get("last_industry", ""),
+                        keyword=st.session_state.get("last_keyword", ""),
+                        region=st.session_state.get("last_region", ""),
+                    )
+                except ValueError as error:
+                    st.warning(str(error))
+                except requests.RequestException as error:
+                    st.warning(f"Gemini request failed: {format_gemini_error(error)}")
+                else:
+                    st.session_state["genai_advisor_answer"] = answer
+
+        if st.session_state.get("genai_advisor_answer"):
+            st.markdown(st.session_state["genai_advisor_answer"])
+
+
 def render_template_crawler() -> None:
     st.divider()
-    with st.expander("Crawl livestreams to your 28-column template Excel"):
+    with st.expander("Crawl livestreams to your multi-platform template Excel"):
         st.caption(
             "Uses SerpAPI public search results. LinkedIn and other social platforms are URL discovery only; no platform scraping."
         )
@@ -351,6 +500,11 @@ def render_template_crawler() -> None:
                 value=5,
                 step=1,
             )
+        template_only_current_upcoming = st.checkbox(
+            "Template only today/live or upcoming",
+            value=True,
+            help="Apply the same date filter to the multi-platform template export.",
+        )
 
         if st.button("Crawl and export template Excel", type="primary"):
             with st.spinner("Crawling public search results and building template workbook..."):
@@ -359,6 +513,7 @@ def render_template_crawler() -> None:
                     keyword=template_keyword,
                     region=template_region,
                     max_events=int(template_max_events),
+                    only_current_upcoming=template_only_current_upcoming,
                 )
                 st.session_state["template_warnings"] = warnings
                 st.session_state["template_rows"] = rows
@@ -394,6 +549,8 @@ def render_template_crawler() -> None:
 
 
 def _selected_industry(values: dict[str, Any]) -> str:
+    if values["selected_industry"] == "Any / No limit":
+        return ""
     if values["selected_industry"] == "Custom":
         return values["custom_industry"].strip() or "Custom"
     return values["selected_industry"]

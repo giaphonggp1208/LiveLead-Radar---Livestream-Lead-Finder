@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from datetime import date, datetime
+import re
+from datetime import date, datetime, timedelta
 from typing import Any
 
 
@@ -24,6 +25,9 @@ EVENT_FIELDS = [
     "description",
     "target_audience",
     "estimated_scale",
+    "current_viewers",
+    "view_count",
+    "audience_signal",
     "interaction_method",
     "region",
     "language",
@@ -42,6 +46,15 @@ EVENT_FIELDS = [
     "live_event_comment",
     "post_event_comment",
     "follow_up_dm",
+    "lead_generation_angle",
+    "status_interaction_strategy",
+    "multi_platform_interaction_plan",
+    "genai_used",
+    "genai_customer_presence",
+    "genai_sales_reasoning",
+    "genai_best_channels",
+    "genai_search_queries",
+    "genai_confidence_score",
     "next_action",
     "work_status",
     "notes",
@@ -66,6 +79,9 @@ DEFAULT_EVENT = {
     "description": "",
     "target_audience": "",
     "estimated_scale": "Unknown",
+    "current_viewers": "",
+    "view_count": "",
+    "audience_signal": "",
     "interaction_method": "Comment + follow-up DM",
     "region": "Global",
     "language": "English",
@@ -84,6 +100,15 @@ DEFAULT_EVENT = {
     "live_event_comment": "",
     "post_event_comment": "",
     "follow_up_dm": "",
+    "lead_generation_angle": "",
+    "status_interaction_strategy": "",
+    "multi_platform_interaction_plan": "",
+    "genai_used": "No",
+    "genai_customer_presence": "",
+    "genai_sales_reasoning": "",
+    "genai_best_channels": "",
+    "genai_search_queries": "",
+    "genai_confidence_score": "",
     "next_action": "",
     "work_status": "Not Started",
     "notes": "",
@@ -264,24 +289,40 @@ def classify_status(
 ) -> str:
     """Classify Past, Live, Upcoming, or Unknown using hints and event date."""
 
+    date_range = parse_event_date_range(date_value)
+    if date_range:
+        start_date, end_date = date_range
+        today = date.today()
+        if start_date <= today <= end_date:
+            return "Live"
+        if start_date > today:
+            return "Upcoming"
+        if end_date < today:
+            return "Past"
+
     hint = f"{status_hint} {platform_hint}".lower()
-    if "live" in hint and "not live" not in hint:
-        return "Live"
-    if "upcoming" in hint or "scheduled" in hint:
-        return "Upcoming"
     if "completed" in hint or "past" in hint:
         return "Past"
-
-    parsed_date = parse_event_date(date_value)
-    if not parsed_date:
-        return "Unknown"
-
-    today = date.today()
-    if parsed_date > today:
+    if "upcoming" in hint or "scheduled" in hint:
         return "Upcoming"
-    if parsed_date < today:
-        return "Past"
-    return "Live"
+    if "live" in hint and "not live" not in hint:
+        return "Live"
+    return "Unknown"
+
+
+def is_current_or_upcoming_event(event: dict[str, Any]) -> bool:
+    """Return True when event date overlaps today or is in the future.
+
+    Date wins over status. A row dated 2025 is filtered out even if a platform
+    labels it as Live. Rows without a readable date are filtered out.
+    """
+
+    date_range = parse_event_date_range(event.get("date", ""))
+    if not date_range:
+        return False
+
+    _, end_date = date_range
+    return end_date >= date.today()
 
 
 def parse_event_date(value: Any) -> date | None:
@@ -304,6 +345,10 @@ def parse_event_date(value: Any) -> date | None:
         "%Y/%m/%d",
         "%d/%m/%Y",
         "%m/%d/%Y",
+        "%d %b %Y",
+        "%d %B %Y",
+        "%b %d %Y",
+        "%B %d %Y",
         "%b %d, %Y",
         "%B %d, %Y",
         "%Y-%m-%dT%H:%M:%SZ",
@@ -314,6 +359,95 @@ def parse_event_date(value: Any) -> date | None:
             return datetime.strptime(text, date_format).date()
         except ValueError:
             continue
+
+    inferred = _parse_date_without_year(text)
+    if inferred:
+        return inferred
+    return None
+
+
+def parse_event_date_range(value: Any) -> tuple[date, date] | None:
+    """Parse a single date or a simple date range.
+
+    Examples supported:
+    - 2026-06-22
+    - 2026-06-22 to 2026-06-26
+    - June 22-26, 2026
+    - Jun 22 - Jun 26, 2026
+    """
+
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        parsed = value.date()
+        return parsed, parsed
+    if isinstance(value, date):
+        return value, value
+
+    text = str(value).strip()
+    if not text:
+        return None
+
+    iso_dates = re.findall(r"\d{4}-\d{2}-\d{2}", text)
+    if len(iso_dates) >= 2:
+        start = parse_event_date(iso_dates[0])
+        end = parse_event_date(iso_dates[1])
+        if start and end:
+            return min(start, end), max(start, end)
+
+    month_range = re.search(
+        r"([A-Za-z]+)\s+(\d{1,2})\s*[-\u2013]\s*(\d{1,2}),?\s*(\d{4})",
+        text,
+    )
+    if month_range:
+        month, start_day, end_day, year = month_range.groups()
+        start = _parse_month_day_year(month, start_day, year)
+        end = _parse_month_day_year(month, end_day, year)
+        if start and end:
+            return min(start, end), max(start, end)
+
+    month_range_without_year = re.search(
+        r"([A-Za-z]+)\s+(\d{1,2})\s*[-\u2013]\s*(\d{1,2})(?!,?\s*\d{4})",
+        text,
+    )
+    if month_range_without_year:
+        month, start_day, end_day = month_range_without_year.groups()
+        year = _infer_year_for_month_day(month, start_day)
+        start = _parse_month_day_year(month, start_day, str(year))
+        end = _parse_month_day_year(month, end_day, str(year))
+        if start and end:
+            if end < start:
+                end = date(end.year + 1, end.month, end.day)
+            return min(start, end), max(start, end)
+
+    cross_month_range = re.search(
+        r"([A-Za-z]+)\s+(\d{1,2})\s*[-\u2013]\s*([A-Za-z]+)\s+(\d{1,2}),?\s*(\d{4})",
+        text,
+    )
+    if cross_month_range:
+        start_month, start_day, end_month, end_day, year = cross_month_range.groups()
+        start = _parse_month_day_year(start_month, start_day, year)
+        end = _parse_month_day_year(end_month, end_day, year)
+        if start and end:
+            return min(start, end), max(start, end)
+
+    cross_month_range_without_year = re.search(
+        r"([A-Za-z]+)\s+(\d{1,2})\s*[-\u2013]\s*([A-Za-z]+)\s+(\d{1,2})(?!,?\s*\d{4})",
+        text,
+    )
+    if cross_month_range_without_year:
+        start_month, start_day, end_month, end_day = cross_month_range_without_year.groups()
+        year = _infer_year_for_month_day(start_month, start_day)
+        start = _parse_month_day_year(start_month, start_day, str(year))
+        end = _parse_month_day_year(end_month, end_day, str(year))
+        if start and end:
+            if end < start:
+                end = date(end.year + 1, end.month, end.day)
+            return min(start, end), max(start, end)
+
+    parsed = parse_event_date(text)
+    if parsed:
+        return parsed, parsed
     return None
 
 
@@ -350,6 +484,47 @@ def _clean_value(value: Any) -> str:
     if value is None:
         return ""
     return str(value).strip()
+
+
+def _parse_month_day_year(month: str, day: str, year: str) -> date | None:
+    try:
+        month_number = datetime.strptime(month[:3], "%b").month
+        return date(int(year), month_number, int(day))
+    except ValueError:
+        return None
+
+
+def _parse_date_without_year(text: str) -> date | None:
+    patterns = [
+        r"^([A-Za-z]+)\s+(\d{1,2})$",
+        r"^(\d{1,2})\s+([A-Za-z]+)$",
+    ]
+    for pattern in patterns:
+        match = re.search(pattern, text.strip())
+        if not match:
+            continue
+        first, second = match.groups()
+        if first.isdigit():
+            day, month = first, second
+        else:
+            month, day = first, second
+        year = _infer_year_for_month_day(month, day)
+        return _parse_month_day_year(month, day, str(year))
+    return None
+
+
+def _infer_year_for_month_day(month: str, day: str) -> int:
+    today = date.today()
+    candidate = _parse_month_day_year(month, day, str(today.year))
+    if not candidate:
+        return today.year
+
+    # Date-only search results usually refer to the next occurrence. If the
+    # month/day is far in the past, assume next year; if it was just yesterday
+    # or earlier this week, keep this year so current multi-day events survive.
+    if candidate < today - timedelta(days=7):
+        return today.year + 1
+    return today.year
 
 
 def _make_event_id(event: dict[str, Any]) -> str:

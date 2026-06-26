@@ -15,6 +15,8 @@ from urllib.parse import urlparse
 
 import requests
 
+from core.classifier import is_current_or_upcoming_event, parse_event_date_range
+
 
 SERPAPI_URL = "https://serpapi.com/search.json"
 
@@ -85,6 +87,49 @@ FAMOUS_MARKETING_EVENT_SEEDS = [
     ("UNBOUND 2026 by HubSpot", "UNBOUND HubSpot 2026 marketing event official"),
 ]
 
+MARKETING_SEED_DETAILS = {
+    "Google Marketing Live 2026": {
+        "date": "2026-05-20",
+        "location": "Online / Google Ads event recap",
+    },
+    "Adobe Summit 2026": {
+        "date": "2026-04-19 to 2026-04-22",
+        "location": "Las Vegas, NV, USA / online content available",
+    },
+    "Cannes Lions 2026": {
+        "date": "2026-06-22 to 2026-06-26",
+        "location": "Cannes, France / Streaming pass available",
+    },
+    "DMEXCO 2026": {
+        "date": "2026-09-23 to 2026-09-24",
+        "location": "Cologne, Germany",
+    },
+    "Content Marketing World 2026": {
+        "date": "2026-10-05 to 2026-10-07",
+        "location": "Denver, CO, USA / Digital pass sessions listed",
+    },
+    "Advertising Week New York 2026": {
+        "date": "2026-10-05 to 2026-10-08",
+        "location": "New York, NY, USA",
+    },
+    "MarketingProfs B2B Forum 2026": {
+        "date": "2026-11-02 to 2026-11-04",
+        "location": "Boston, MA, USA",
+    },
+    "IAB NewFronts 2026": {
+        "date": "2026-03-23 to 2026-03-26",
+        "location": "New York City, USA / VOD for registrants",
+    },
+    "Social Media Marketing World 2026": {
+        "date": "2026-04-28 to 2026-04-30",
+        "location": "Anaheim, CA, USA",
+    },
+    "UNBOUND 2026 by HubSpot": {
+        "date": "2026-09-16 to 2026-09-18",
+        "location": "Boston, MA, USA",
+    },
+}
+
 TEMPLATE_COLUMNS = [
     "Name Livestream",
     "Date",
@@ -110,6 +155,8 @@ TEMPLATE_COLUMNS = [
     "T\u01b0\u01a1ng t\u00e1c Threads",
     "Forum",
     "T\u01b0\u01a1ng t\u00e1c Forum",
+    "Discord",
+    "T\u01b0\u01a1ng t\u00e1c Discord",
     "Website",
     "T\u01b0\u01a1ng t\u00e1c Website",
     "Email",
@@ -126,6 +173,7 @@ PLATFORM_SEARCHES = {
     "Pinterest": ["pinterest.com"],
     "Threads": ["threads.net"],
     "Forum": ["reddit.com", "forum", "community"],
+    "Discord": ["discord.gg", "discord.com", "discord"],
 }
 
 PLATFORM_ACTION_COLUMNS = {
@@ -138,6 +186,7 @@ PLATFORM_ACTION_COLUMNS = {
     "Pinterest": "T\u01b0\u01a1ng t\u00e1c Pinterest",
     "Threads": "T\u01b0\u01a1ng t\u00e1c Threads",
     "Forum": "T\u01b0\u01a1ng t\u00e1c Forum",
+    "Discord": "T\u01b0\u01a1ng t\u00e1c Discord",
     "Website": "T\u01b0\u01a1ng t\u00e1c Website",
 }
 
@@ -158,6 +207,7 @@ def crawl_livestream_template(
     region: str = "Global",
     max_events: int = 8,
     interaction_owner: str = "TBD - BD/Marketing team",
+    only_current_upcoming: bool = True,
 ) -> tuple[list[dict[str, Any]], list[dict[str, str]], list[str]]:
     """Return rows, sources, and warnings for the user's Excel template."""
 
@@ -169,11 +219,23 @@ def crawl_livestream_template(
     warnings: list[str] = []
     query_seed = keyword.strip() or f"{industry} livestream marketing events 2026"
 
-    candidates = _discover_candidates(api_key, query_seed, industry, region, max_events, warnings)
+    candidate_limit = max_events * 3 if only_current_upcoming else max_events
+    candidates = _discover_candidates(
+        api_key,
+        query_seed,
+        industry,
+        region,
+        candidate_limit,
+        warnings,
+    )
     rows: list[dict[str, Any]] = []
     sources: list[dict[str, str]] = []
+    filtered_count = 0
 
-    for candidate in candidates[:max_events]:
+    for candidate in candidates:
+        if len(rows) >= max_events:
+            break
+
         row = _blank_row()
         row["Name Livestream"] = candidate.name
         row["Date"] = candidate.date or _extract_date(candidate.snippet)
@@ -183,6 +245,12 @@ def crawl_livestream_template(
         row["Ng\u01b0\u1eddi T\u01b0\u01a1ng t\u00e1c"] = interaction_owner
         row["Website"] = candidate.url
         row["T\u01b0\u01a1ng t\u00e1c Website"] = _website_action(candidate.name)
+
+        if only_current_upcoming and not is_current_or_upcoming_event(
+            {"date": row["Date"], "status": "Unknown"}
+        ):
+            filtered_count += 1
+            continue
 
         sources.append(
             {
@@ -196,6 +264,13 @@ def crawl_livestream_template(
         _enrich_platform_links(api_key, row, candidate, region, sources, warnings)
         _enrich_email(api_key, row, candidate, region, warnings)
         rows.append(row)
+
+    rows = _sort_rows_by_date(rows)
+
+    if filtered_count:
+        warnings.append(
+            f"Filtered out {filtered_count} past or unknown-date template result(s)."
+        )
 
     return rows, sources, warnings
 
@@ -298,8 +373,8 @@ def _discover_seed_candidate(
             url=link,
             snippet=snippet or title,
             source=item.get("source", "Google Search"),
-            date=_extract_date(f"{title} {snippet}"),
-            location=_extract_location(f"{title} {snippet}", region),
+            date=_seed_date(canonical_name, f"{title} {snippet}"),
+            location=_seed_location(canonical_name, f"{title} {snippet}", region),
         )
     return None
 
@@ -541,10 +616,12 @@ def _link_matches_domains(link: str, domains: list[str]) -> bool:
 
 def _extract_date(text: str) -> str:
     patterns = [
-        r"(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?\s+\d{1,2}(?:\s*[-\u2013]\s*\d{1,2})?,?\s+2026",
-        r"\d{1,2}\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?\s+2026",
-        r"2026-\d{2}-\d{2}",
-        r"\d{1,2}/\d{1,2}/2026",
+        r"(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?\s+\d{1,2}(?:\s*[-\u2013]\s*\d{1,2})?,?\s+20\d{2}",
+        r"\d{1,2}\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?\s+20\d{2}",
+        r"20\d{2}-\d{2}-\d{2}",
+        r"\d{1,2}/\d{1,2}/20\d{2}",
+        r"(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?\s+\d{1,2}(?:\s*[-\u2013]\s*\d{1,2})?",
+        r"\d{1,2}\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?",
     ]
     for pattern in patterns:
         match = re.search(pattern, text, flags=re.IGNORECASE)
@@ -581,6 +658,27 @@ def _extract_location(text: str, region: str) -> str:
     return region if region and region.lower() not in BROAD_REGIONS else ""
 
 
+def _seed_date(canonical_name: str, text: str) -> str:
+    return MARKETING_SEED_DETAILS.get(canonical_name, {}).get("date", "") or _extract_date(text)
+
+
+def _seed_location(canonical_name: str, text: str, region: str) -> str:
+    return (
+        MARKETING_SEED_DETAILS.get(canonical_name, {}).get("location", "")
+        or _extract_location(text, region)
+    )
+
+
+def _sort_rows_by_date(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    def sort_key(row: dict[str, Any]) -> tuple[int, str]:
+        date_range = parse_event_date_range(row.get("Date", ""))
+        if not date_range:
+            return (99999999, str(row.get("Name Livestream", "")))
+        return (int(date_range[0].strftime("%Y%m%d")), str(row.get("Name Livestream", "")))
+
+    return sorted(rows, key=sort_key)
+
+
 def _build_content(industry: str, snippet: str) -> str:
     audience = _target_audience(industry)
     snippet_text = snippet.strip() or "Public search result did not include a detailed description."
@@ -610,6 +708,12 @@ def _platform_action(platform: str, event_name: str) -> str:
         return (
             "\u0110\u1ecdc th\u1ea3o lu\u1eadn, ghi pain point v\u00e0 ch\u1ec9 tham gia "
             "khi c\u00f3 insight h\u1eefu \u00edch; kh\u00f4ng spam b\u00e1n h\u00e0ng."
+        )
+    if platform == "Discord":
+        return (
+            "V\u00e0o k\u00eanh ph\u00f9 h\u1ee3p, quan s\u00e1t quy \u0111\u1ecbnh cộng đồng, "
+            "tr\u1ea3 l\u1eddi/cung c\u1ea5p insight tr\u01b0\u1edbc khi nh\u1eafn tin ri\u00eang; "
+            "kh\u00f4ng pitch ngay khi m\u1edbi tham gia."
         )
     return (
         f"Theo d\u00f5i {platform}; b\u00ecnh lu\u1eadn 1 insight/c\u00e2u h\u1ecfi "

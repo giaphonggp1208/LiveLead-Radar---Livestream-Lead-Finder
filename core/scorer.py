@@ -39,6 +39,22 @@ CUSTOMER_SIGNAL_WORDS = [
     "business",
 ]
 
+HIGH_AUDIENCE_SIGNAL_WORDS = [
+    "large",
+    "global",
+    "summit",
+    "conference",
+    "festival",
+    "expo",
+    "world",
+    "major",
+    "famous",
+    "popular",
+    "thousand",
+    "million",
+    "livestream marathon",
+]
+
 
 def score_event(
     event: dict[str, Any],
@@ -74,6 +90,43 @@ def priority_from_score(score: int | float) -> str:
     return "D"
 
 
+def passes_high_audience_requirement(
+    event: dict[str, Any],
+    min_view_threshold: int = 500,
+) -> tuple[bool, str]:
+    """Return whether an event has enough public audience/view signal.
+
+    Known YouTube view/current-viewer numbers are treated strictly. If no
+    numeric view signal is public, the event needs a strong scale signal such as
+    summit, conference, global, large, or a high audience score.
+    """
+
+    numeric_signal = _audience_number(event)
+    if numeric_signal is not None:
+        if numeric_signal >= min_view_threshold:
+            return True, f"audience/view signal {numeric_signal:,} >= {min_view_threshold:,}"
+        return False, f"low public view signal {numeric_signal:,} < {min_view_threshold:,}"
+
+    platform = str(event.get("platform", "")).lower()
+    status = str(event.get("status", "")).lower()
+    text = _combined_text(event)
+    scale = str(event.get("estimated_scale", "")).lower()
+    audience_score = int(event.get("audience_scale_score") or 0)
+    has_non_numeric_scale_signal = audience_score >= 15 or any(
+        word in f"{text} {scale}" for word in HIGH_AUDIENCE_SIGNAL_WORDS
+    )
+
+    if "youtube" in platform:
+        if status == "upcoming" and has_non_numeric_scale_signal:
+            return True, "upcoming YouTube event with strong scale signal"
+        return False, "missing public YouTube view/current-viewer signal"
+
+    if has_non_numeric_scale_signal:
+        return True, "strong non-numeric audience signal"
+
+    return False, "missing strong public audience/view signal"
+
+
 def _score_industry_fit(event: dict[str, Any], selected_industry: str) -> int:
     industry = str(event.get("industry", "")).lower()
     topic_text = _combined_text(event)
@@ -103,8 +156,7 @@ def _score_target_customer_fit(event: dict[str, Any]) -> int:
 
 def _score_audience_scale(event: dict[str, Any]) -> int:
     scale = str(event.get("estimated_scale", "")).lower()
-    numbers = [int(number.replace(",", "")) for number in re.findall(r"\d[\d,]*", scale)]
-    largest = max(numbers) if numbers else 0
+    largest = _audience_number(event) or 0
 
     if largest >= 1000 or any(word in scale for word in ["global", "large", "summit"]):
         return 15
@@ -113,6 +165,32 @@ def _score_audience_scale(event: dict[str, Any]) -> int:
     if largest >= 50 or "small" in scale:
         return 7
     return 5
+
+
+def _audience_number(event: dict[str, Any]) -> int | None:
+    numeric_fields = [
+        event.get("current_viewers"),
+        event.get("view_count"),
+    ]
+    for value in numeric_fields:
+        number = _safe_int(value)
+        if number is not None:
+            return number
+
+    scale = str(event.get("estimated_scale", ""))
+    numbers = [int(number.replace(",", "")) for number in re.findall(r"\d[\d,]*", scale)]
+    if numbers:
+        return max(numbers)
+    return None
+
+
+def _safe_int(value: Any) -> int | None:
+    if value in {None, ""}:
+        return None
+    try:
+        return int(str(value).replace(",", "").strip())
+    except (TypeError, ValueError):
+        return None
 
 
 def _score_organizer_speaker(event: dict[str, Any]) -> int:
@@ -201,4 +279,3 @@ def _combined_text(event: dict[str, Any]) -> str:
         event.get("speaker", ""),
     ]
     return " ".join(str(part).lower() for part in parts if part)
-

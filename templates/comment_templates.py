@@ -101,6 +101,52 @@ COMMENT_TEMPLATES = {
             "connect."
         ),
     },
+    "Headhunt": {
+        "pre_event_comment": (
+            "Looking forward to this session. I'm especially interested in how "
+            "AI is changing sourcing, screening, and trust between recruiters, "
+            "hiring managers, and candidates."
+        ),
+        "live_event_comment": (
+            "Great point on talent acquisition. For recruiters and headhunters, "
+            "do you think the bigger opportunity with AI is faster sourcing, "
+            "better candidate matching, or stronger relationship follow-up?"
+        ),
+        "post_event_comment": (
+            "Valuable discussion. One takeaway for me is that recruitment is "
+            "not only about finding candidates faster, but also about building "
+            "trust with the right talent and hiring teams over time."
+        ),
+        "follow_up_dm": (
+            "Hi [Name], I saw your interest in AI and talent acquisition around "
+            "[Event Name]. I'm exploring how event-based engagement can help "
+            "recruiters and headhunters identify warmer business conversations "
+            "with hiring teams and talent communities. Happy to connect."
+        ),
+    },
+    "HR Tech": {
+        "pre_event_comment": (
+            "Looking forward to this session. I'm especially interested in how "
+            "AI is changing sourcing, screening, and trust between recruiters, "
+            "hiring managers, and candidates."
+        ),
+        "live_event_comment": (
+            "Great point on talent acquisition. For recruiters and headhunters, "
+            "do you think the bigger opportunity with AI is faster sourcing, "
+            "better candidate matching, or stronger relationship follow-up?"
+        ),
+        "post_event_comment": (
+            "Valuable discussion. One takeaway for me is that recruitment is "
+            "not only about finding candidates faster, but also about building "
+            "trust with the right talent and hiring teams over time."
+        ),
+        "follow_up_dm": (
+            "Hi [Name], I saw your interest in AI and talent acquisition around "
+            "[Event Name]. I'm exploring how event-based engagement can help "
+            "recruiters and headhunters identify warmer business conversations "
+            "with hiring teams and talent communities. Happy to connect."
+        ),
+    },
 }
 
 
@@ -126,4 +172,3 @@ GENERIC_TEMPLATE = {
         "partnership and customer opportunities. Happy to connect."
     ),
 }
-

@@ -11,8 +11,6 @@ from openpyxl.formatting.rule import CellIsRule
 from openpyxl.styles import Font, PatternFill
 from openpyxl.utils import get_column_letter
 
-from templates.comment_templates import COMMENT_TEMPLATES, GENERIC_TEMPLATE
-
 
 PRIORITY_FILLS = {
     "A": PatternFill("solid", fgColor="C6EFCE"),
@@ -26,7 +24,7 @@ def export_events_to_excel(
     events: list[dict[str, Any]] | pd.DataFrame,
     output_dir: str | Path = "data/output",
 ) -> Path:
-    """Export results to a formatted Excel workbook and return the path."""
+    """Export results to a one-sheet formatted Excel workbook."""
 
     output_path = Path(output_dir)
     output_path.mkdir(parents=True, exist_ok=True)
@@ -35,122 +33,16 @@ def export_events_to_excel(
     file_path = output_path / f"livelead_radar_export_{timestamp}.xlsx"
 
     database = pd.DataFrame(events)
-    templates = _comment_template_dataframe()
-    dashboard = _dashboard_dataframe(database)
-    lead_crm = _lead_crm_dataframe(database)
-    weekly_report = _weekly_report_dataframe(database)
 
     with pd.ExcelWriter(file_path, engine="openpyxl") as writer:
-        dashboard.to_excel(writer, sheet_name="Dashboard", index=False)
         database.to_excel(writer, sheet_name="Livestream Database", index=False)
-        templates.to_excel(writer, sheet_name="Comment Templates", index=False)
-        lead_crm.to_excel(writer, sheet_name="Lead CRM", index=False)
-        weekly_report.to_excel(writer, sheet_name="Weekly Report", index=False)
 
         workbook = writer.book
-        for worksheet in workbook.worksheets:
-            _format_worksheet(worksheet)
-
-        if "Livestream Database" in workbook.sheetnames:
-            _format_priority_column(workbook["Livestream Database"])
-        if "Lead CRM" in workbook.sheetnames:
-            _format_priority_column(workbook["Lead CRM"])
+        worksheet = workbook["Livestream Database"]
+        _format_worksheet(worksheet)
+        _format_priority_column(worksheet)
 
     return file_path
-
-
-def _comment_template_dataframe() -> pd.DataFrame:
-    rows = []
-    all_templates = {**COMMENT_TEMPLATES, "Generic": GENERIC_TEMPLATE}
-    for industry, template in all_templates.items():
-        for template_type, text in template.items():
-            rows.append(
-                {
-                    "industry": industry,
-                    "template_type": template_type,
-                    "comment": text,
-                }
-            )
-    return pd.DataFrame(rows)
-
-
-def _dashboard_dataframe(database: pd.DataFrame) -> pd.DataFrame:
-    if database.empty:
-        return pd.DataFrame(
-            [{"metric": "Total opportunities", "value": 0, "notes": "No rows exported"}]
-        )
-
-    priority_counts = database["priority"].value_counts().to_dict()
-    average_score = round(float(database["lead_score"].mean()), 1)
-    return pd.DataFrame(
-        [
-            {
-                "metric": "Total opportunities",
-                "value": len(database),
-                "notes": "All exported rows",
-            },
-            {
-                "metric": "Average lead score",
-                "value": average_score,
-                "notes": "Weighted score out of 100",
-            },
-            {
-                "metric": "Priority A",
-                "value": priority_counts.get("A", 0),
-                "notes": "Highest priority follow-up",
-            },
-            {
-                "metric": "Priority B",
-                "value": priority_counts.get("B", 0),
-                "notes": "Good fit with some missing signals",
-            },
-            {
-                "metric": "Priority C/D",
-                "value": priority_counts.get("C", 0) + priority_counts.get("D", 0),
-                "notes": "Monitor or manual review",
-            },
-        ]
-    )
-
-
-def _lead_crm_dataframe(database: pd.DataFrame) -> pd.DataFrame:
-    columns = [
-        "event_name",
-        "url",
-        "platform",
-        "status",
-        "date",
-        "organizer",
-        "speaker",
-        "industry",
-        "lead_score",
-        "priority",
-        "next_action",
-        "work_status",
-        "notes",
-    ]
-    if database.empty:
-        return pd.DataFrame(columns=columns)
-    return database[[column for column in columns if column in database.columns]]
-
-
-def _weekly_report_dataframe(database: pd.DataFrame) -> pd.DataFrame:
-    columns = [
-        "priority",
-        "event_name",
-        "status",
-        "date",
-        "industry",
-        "region",
-        "lead_score",
-        "next_action",
-    ]
-    if database.empty:
-        return pd.DataFrame(columns=columns)
-    report = database[[column for column in columns if column in database.columns]].copy()
-    if "lead_score" in report.columns:
-        report = report.sort_values("lead_score", ascending=False)
-    return report
 
 
 def _format_worksheet(worksheet) -> None:

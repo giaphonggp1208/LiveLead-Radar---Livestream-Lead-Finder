@@ -24,6 +24,7 @@ LINK_COLUMNS = {
     "Pinterest",
     "Threads",
     "Forum",
+    "Discord",
     "Website",
     "Email",
 }
@@ -124,10 +125,12 @@ def _format_template_sheet(worksheet) -> None:
         "V": 42,
         "W": 38,
         "X": 42,
-        "Y": 42,
+        "Y": 38,
         "Z": 42,
-        "AA": 28,
+        "AA": 42,
         "AB": 42,
+        "AC": 28,
+        "AD": 42,
     }
     for column_letter, width in widths.items():
         worksheet.column_dimensions[column_letter].width = width
@@ -147,4 +150,3 @@ def _auto_width_sheet(worksheet) -> None:
 
 def _is_action_header(header: str) -> bool:
     return "T\u01b0\u01a1ng t\u00e1c" in header or header == "G\u1eedi Email"
-
